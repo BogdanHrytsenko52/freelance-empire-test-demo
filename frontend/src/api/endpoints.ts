@@ -1,4 +1,3 @@
-// Усі маршрути backend за ТЗ тімліда й Тьоми (префікс /api задається у VITE_API_URL).
 type Id = number | string
 
 export const ENDPOINTS = {
@@ -9,7 +8,7 @@ export const ENDPOINTS = {
     logout: '/auth/logout/',
     me: '/auth/me/',
   },
-  game: { state: '/game/state/' }, // пропозиція frontend, ще не узгоджено
+  game: { state: '/game/state/' },
   company: { root: '/companies/', me: '/companies/me/', finance: '/companies/me/finance/' },
   employees: {
     list: '/employees/',

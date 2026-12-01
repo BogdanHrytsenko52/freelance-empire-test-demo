@@ -4,15 +4,12 @@ import { ENDPOINTS } from './endpoints'
 import { mockAdapter } from '../mock/adapter'
 import type { ApiError } from '../types'
 
-// Єдиний HTTP-клієнт. Компоненти не роблять запитів напряму, а викликають функції з features/*/…Api.ts.
 export const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api'
 
-// VITE_USE_MOCKS: 'true' усе на моках, 'hybrid' авторизація з реальним Django, решта на моках, інакше реальний API.
 export const USE_MOCKS = ['true', 'hybrid'].includes(String(import.meta.env.VITE_USE_MOCKS))
 
 export const api = axios.create({ baseURL: API_URL })
 
-// Режим мок-даних: запити не йдуть у мережу, відповіді формує src/mock/. Вимикається VITE_USE_MOCKS=false.
 if (USE_MOCKS) api.defaults.adapter = mockAdapter
 
 api.interceptors.request.use((config) => {
@@ -27,7 +24,6 @@ async function refreshAccessToken(): Promise<string> {
   const refresh = tokenStorage.getRefresh()
   if (!refresh) throw new Error('No refresh token')
   const { data } = await axios.post(`${API_URL}${ENDPOINTS.auth.refresh}`, { refresh })
-  // Якщо на backend увімкнено ROTATE_REFRESH_TOKENS, приходить новий refresh.
   tokenStorage.set(data.access, data.refresh)
   return data.access as string
 }
@@ -76,7 +72,6 @@ export function toApiError(error: unknown): ApiError {
     else if (!message) message = status && status >= 500 ? 'Помилка сервера. Спробуйте пізніше' : error.message
     return { message, status, details: error.response?.data }
   }
-  // Interceptor вже перетворює помилки на ApiError, тому повторний виклик має повертати його без змін.
   if (isApiError(error)) return error
   return { message: error instanceof Error ? error.message : 'Невідома помилка' }
 }
@@ -85,7 +80,6 @@ function isApiError(e: unknown): e is ApiError {
   return typeof e === 'object' && e !== null && !(e instanceof Error) && typeof (e as ApiError).message === 'string'
 }
 
-// Помилки валідації полів у форматі DRF: { field: ["текст", ...] }
 export function getFieldErrors(error: ApiError): Record<string, string> {
   const result: Record<string, string> = {}
   const d = error.details
