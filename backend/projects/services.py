@@ -95,28 +95,12 @@ def assign_employee_to_task(
     if Assignment.objects.filter(task=task, employee=employee).exists():
         raise ValidationError("Цей працівник уже призначений на це завдання.")
 
-    # =========================================================================
-    # TODO / УЗГОДЖЕННЯ (перевірка спеціалізації — з Богданом):
-    # У симуляції Богдана закладено коефіцієнт 0.65 для суміжної спеціалізації,
-    # тому зараз НЕ блокуємо призначення іншої спеціалізації.
-    # Якщо вирішимо зробити сувору перевірку (тільки точний збіг + fullstack
-    # для frontend/backend), можна додати валідацію тут.
-    # =========================================================================
-
     Assignment.objects.create(task=task, employee=employee)
 
     employee.availability = EmployeeAvailability.BUSY
     employee.save(update_fields=["availability"])
 
-    # =========================================================================
-    # TODO / УЗГОДЖЕННЯ (перехід статусу завдання todo -> in_progress — з Богданом):
-    # В API_CONTRACT.md зафіксовано, що статуси todo -> in_progress -> done змінює
-    # виключно симуляція Богдана, тому зараз task.status тут НЕ змінюємо.
-    # Якщо Богдан скаже переводити статус одразу при призначенні — розкоментуй:
-    # if task.status == TaskStatus.TODO:
-    #     task.status = TaskStatus.IN_PROGRESS
-    #     task.save(update_fields=["status"])
-    # =========================================================================
+    # Статус завдання (todo -> in_progress -> done) оновлює симуляція
 
     return project
 
@@ -209,6 +193,26 @@ def _rollback_tasks_for_rework(project: Project) -> Decimal:
             Decimal("0.0001")
         )
         task.work_done = new_done
+
+        for assignment in list(task.assignments.all()):
+            employee = Employee.objects.select_for_update().get(
+                pk=assignment.employee_id
+            )
+            has_other_active_tasks = (
+                Assignment.objects.filter(
+                    employee=employee,
+                    task__project__status__in=ACTIVE_PROJECT_STATUSES,
+                )
+                .exclude(task=task)
+                .exclude(task__status=TaskStatus.DONE)
+                .exists()
+            )
+            if has_other_active_tasks:
+                assignment.delete()
+            elif employee.availability == EmployeeAvailability.AVAILABLE:
+                employee.availability = EmployeeAvailability.BUSY
+                employee.save(update_fields=["availability"])
+
         task.status = (
             TaskStatus.IN_PROGRESS if task.assignments.exists() else TaskStatus.TODO
         )
@@ -220,6 +224,33 @@ def _rollback_tasks_for_rework(project: Project) -> Decimal:
         return Decimal("0.0000")
 
     return ((total_done / total_work) * Decimal("100")).quantize(Decimal("0.0001"))
+
+
+def _release_employees_for_completed_project(project: Project) -> None:
+    assigned_employee_ids = list(
+        Assignment.objects.filter(task__project=project)
+        .values_list("employee_id", flat=True)
+        .distinct()
+    )
+    if not assigned_employee_ids:
+        return
+
+    busy_employees = Employee.objects.select_for_update().filter(
+        pk__in=assigned_employee_ids,
+        availability=EmployeeAvailability.BUSY,
+    )
+    for employee in busy_employees:
+        has_other_active_tasks = (
+            Assignment.objects.filter(
+                employee=employee,
+                task__project__status__in=ACTIVE_PROJECT_STATUSES,
+            )
+            .exclude(task__status=TaskStatus.DONE)
+            .exists()
+        )
+        if not has_other_active_tasks:
+            employee.availability = EmployeeAvailability.AVAILABLE
+            employee.save(update_fields=["availability"])
 
 
 @transaction.atomic
@@ -296,6 +327,8 @@ def submit_project(*, company: Company, project_id: int) -> ProjectSubmissionRes
     locked_project.completed_at = timezone.now()
     locked_project.save(update_fields=["status", "completed_at"])
 
+    _release_employees_for_completed_project(locked_project)
+
     locked_project.contract.status = ContractStatus.COMPLETED
     locked_project.contract.save(update_fields=["status"])
 
@@ -307,11 +340,17 @@ def submit_project(*, company: Company, project_id: int) -> ProjectSubmissionRes
         amount=result.payment,
         type=TransactionType.CONTRACT_PAYMENT,
         description=f"Оплата за контракт «{locked_project.contract.title}»",
-        game_day=game_day,
+        game_day=max(1, game_day),
+        idempotency_key=f"project_payment:{locked_project.pk}",
     )
 
     total_earned = Transaction.objects.filter(
-        company=locked_company, amount__gt=0
+        company=locked_company,
+        amount__gt=0,
+        type__in=[
+            TransactionType.CONTRACT_PAYMENT,
+            TransactionType.EVENT_REWARD,
+        ],
     ).aggregate(total=Sum("amount")).get("total") or Decimal("0")
     level_rule = company_level(
         completed_contracts=locked_company.completed_contracts,
